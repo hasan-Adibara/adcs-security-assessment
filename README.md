@@ -82,6 +82,59 @@ Certificate attacks are quiet by design, so the telemetry has to be built delibe
 
 The asymmetry that defines the defense: an attacker who can mint identity needs no malware, no beacon, and no stolen password -- the only thing standing between them and your forest is the enrollment configuration and whether you ever look at it. Fix the monopoly, then watch the window.
 
+## The dialectic: the strongest defense, stated honestly
+
+Steel-man the defense first. The strongest configuration I have seen in production: EEKU-constrained templates, managed SID binding tying the cert to the enrolling principal's SID (the CVE-2021-42321 fix rail), ESC8 closed by disabling NTLM on the CA endpoints with signing enforced on Web Enrollment and CES, Kerberos armoring making relay to PKINIT opaque, and CA auditing with failed requests logged. In that forest, ESC1 through ESC7 die at the template layer and ESC8 dies at the NTLM posture.
+
+The bypass evolution is real. Against EKU constraints: a cert with only the Enroll EKU minted through an enrollment-agent chain (ESC3) still widens the mint monopoly without producing a 4768. Against the SID binding: certs enrolled through a legacy CA that never learned the extension are exempt, so the defense is only as wide as your youngest CA. Against NTLM disabled: coercion diversified -- MS-EFSR over multiple transports, MS-DFSNM, newer RPC paths. Against armoring: key-trust mapping still walks the UPN, and nobody inventories which UPNs may do cert logon. Where does the defense genuinely hold? Where the forest treats the CA as Tier-0, with change control on templates and a human who reads issuance anomalies weekly. It holds because someone owns the mint, not because the flags are right.
+
+## End-to-end trace: one ESC1 request, hop by hop
+
+Follow one artifact: a PFX minted for `administrator@corp.local` by a low-privileged workstation.
+
+1. Discovery. LDAP reads the template via `(objectClass=pKICertificateTemplate)`. Transition: knowledge becomes an actionable template name.
+2. Authorization. Certipy resolves the requester's groups against `ntSecurityDescriptor`. Transition: metadata becomes an authorization outcome -- granted, nothing logged.
+3. CSR. A ~1.8 KB PKCS#10 request, SAN `administrator@corp.local`, throwaway key. Transition: intent becomes a protocol object.
+4. Enrollment. POST to `certsrv/certfnsh.asp`. Transition: request becomes an issuance transaction -- event 4886 if auditing was ever on.
+5. Issuance. `ENROLLEE_SUPPLIES_SUBJECT` set, the SAN passes unchallenged. Transition: identity claim becomes a cryptographic assertion.
+6. PKINIT. The KDC maps the SAN UPN to Administrator, issues a TGT -- event 4768, pre-auth type 15. Transition: assertion becomes an authentication event, the loudest artifact in the chain.
+
+## Actor tiers: the same template, three opponents
+
+Script kiddie: runs Certipy against every template, claims `administrator@corp.local` immediately, lights up a 4768 on the most monitored identity within minutes of a foothold. Defenders see denied enrollment bursts, then one anomalous PKINIT 4768 -- the one signature with a playbook, which is why kiddie-tier ADCS gets caught.
+
+Organized intrusion set: enumerates offline, requests a cert for a dormant-but-real service account, converts off-hours, never touches PKINIT from a host without prior authentication. The 4768 fires from an IP and time window matching the account's normal pattern -- telemetry exists and is priced to be ignorable.
+
+Advanced actor: skips enrollment. They steal the CA key, harvest legitimate certificate stock, or forge a golden certificate outliving the engagement. No 4768 with type 15 at all if PKINIT is avoided for SChannel or S4U paths. 
+## Detection engineering artifact: Sigma for the silent hops
+
+
+
+```yaml
+title: ADCS Issuance With SAN Subject Different From Requester
+status: experimental
+description: Certificate issued where the SAN UPN differs from the requesting principal.
+logsource:
+  product: windows
+  service: certification_authority  # CA auditing must be enabled
+detection:
+  selection_issued:
+    EventID: 4887
+    RequestDisposition: '2'
+  filter_self:
+    RequesterName|contains: '$'   # machine self-enrollment renewals
+  condition: selection_issued and not filter_self
+falsepositives:
+  - legitimate delegated issuance (enrollment agents, DCOM CEP)
+level: high
+```
+
+False-positive budget: healthy autoenrollment produces tens of thousands of 4887 events per validity cycle, but renewals are self-matches, so the filter removes the bulk. What remains is delegated issuance -- 5 to 40 events per week per CA, all attributable to named service accounts. The cost you cannot waive: the rule requires CA auditing most CAs ship with off.
+
+## What I would hunt next
+
+NTAuth store archaeology: every forest I audit holds a CA certificate from a decommissioned subsidiary or acquisition, and it can still mint forest-trusting assertions if the key ever leaked. Variant-hunt the SID binding extension: which CAs silently omit it, making the CVE-2021-42321 fix a patchwork? Then the enrollment-agent economy: ESC3 chains whose transitive closure of who-can-mint-for-whom has never been computed. The mint monopoly has more windows than the taxonomy names; hunt the unnamed ones.
+
 ---
 
 **Hasan Adibara** -- Pentest Team Lead (MTN Irancell), Red Team Operations, Web & Network Penetration Testing. PTES / OWASP / MITRE ATT&CK.
