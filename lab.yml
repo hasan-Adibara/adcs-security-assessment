@@ -1,0 +1,33 @@
+# Lab: ESC1 request builder (adcs-security-assessment)
+# AD CS cannot run in docker. The lab is a VM recipe plus a placeholder service
+# that keeps the compose file valid for readers without a hypervisor.
+#
+# VM RECIPE (isolated lab domain only, ~25 minutes):
+#   1. One Windows Server 2022 VM, promoted to DC of lab.local (Any lab domain works).
+#   2. Add AD Certificate Services role: role role + Web enrollment NOT needed.
+#      Install "Active Directory Certificate Services" with Certification Authority
+#      and finish post-deployment config -> creates lab-dc01.lab.local\Lab-Root-CA.
+#   3. Duplicate the built-in "User" template as LabESC1:
+#        certtmpl.msc -> duplicate User -> name LabESC1 ->
+#        Subject Name tab: check "Supply in the request"  (this is CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT)
+#        Security tab: grant Authenticated Users -> Enroll.
+#   4. Publish: certification console -> Certificate Templates -> New -> Certificate Template to Issue -> LabESC1.
+#   5. Join a Windows 10/11 client (or use the DC itself as requester) and run:
+#        powershell -File v5-poc/adcs-security-assessment-poc.ps1 -CheckOnly
+#        powershell -File v5-poc/adcs-security-assessment-poc.ps1 -Submit -Ca "lab-dc01.lab.local\Lab-Root-CA"
+#   6. Expected: CA issues a cert whose CN is the requester but whose UPN SAN is
+#      labadmin@lab.local. Then re-run the same flow against the unmodified User
+#      template and watch certreq fail -- that contrast is the report.
+#   7. Detection: on the CA, Event ID 4886/4887 shows the issued request; 4899
+#      shows the template name. Alert on 4887 where template = *ESC-style*
+#      ENROLLEE_SUPPLIES_SUBJECT templates.
+#
+# PLACEHOLDER SERVICE (no AD available; keeps compose valid):
+
+services:
+  lab-placeholder:
+    image: alpine:3.19
+    command: ["sh", "-c", "echo 'ADCS is a VM lab topic. Follow the recipe in this file.' && sleep infinity"]
+    stdin_open: true
+
+# One-shot setup: docker compose -f adcs-security-assessment-lab.yml up -d
