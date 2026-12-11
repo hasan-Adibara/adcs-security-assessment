@@ -1,6 +1,6 @@
 # ADCS security assessment: the forest lets a template decide who may assert an identity, and nobody treats that as a security decision
 
-ADCS is not misconfigured by accident -- it is configured the way an attacker would configure it, because the people configuring it were told "make certificates work" and never told "certificates are domain-wide trust decisions." An 800-line GUI product bolted onto a template system inherited from Windows 2000 produces exactly one kind of estate: one where, in most forests I have assessed, the path from authenticated user to Domain Admin runs through the certificate server, not through the domain controller. What follows works that surface at five layers: enrollment mechanics, enumeration discipline, the relay economy, the operator's decision path, and the persistence reality. The ESC taxonomy is vocabulary. The finding is always a trust decision someone made in 2009 and never revisited.
+ADCS is not misconfigured by accident -- it is configured the way an attacker would configure it, because the people configuring it were told "make certificates work" and never told "certificates are domain-wide trust decisions." An 800-line GUI product bolted onto a template system inherited from Windows 2000 produces exactly one kind of estate: the path from authenticated user to Domain Admin runs through the certificate server, not through the domain controller. What follows works that surface at five layers: enrollment mechanics, enumeration discipline, the relay economy, the operator's decision path, and the persistence reality. The ESC taxonomy is vocabulary. The finding is always a trust decision someone made in 2009 and never revisited.
 
 ## ESC1 is an authorization bug wearing a crypto costume
 
@@ -19,7 +19,7 @@ What deserves the analytical weight is not the flag but what its presence means:
 
 ## Enumeration is where the engagement is won
 
-Certipy, PSPKIAudit, `certutil -TInfo -v`, and the ADCSTemplate PowerShell module all get you data, but the discipline matters more than the tool. I maintain four inventories, and skipping any one has cost me findings. First, the CA objects in AD: `pKIEnrollmentService` objects under the Configuration partition's Enrollment Services container, `pKICertificateTemplate` objects, and the NTAuth store under `CN=NTAuthCertificates,CN=Public Key Services` that decides which CAs can authenticate principals at all. Second, template ACLs -- enrollment and autoenrollment rights, resolved transitively, because the group that matters is usually nested. Third, CA registry flags: `EDITF_ATTRIBUTESUBJECTALTNAME2` (ESC6) turns every template into ESC1 regardless of the template's own settings, so assess the CA before the templates. Fourth, the HTTP surface: CertSrv and the CES/CSEP endpoints. The NTAuth point is underappreciated: I have seen an acquisition leave a subsidiary's CA certificate in NTAuthSTORE years after the subsidiary was decommissioned -- unexploded ordnance with a five-year fuse, invisible to every template audit.
+Certipy, PSPKIAudit, `certutil -TInfo -v`, and the ADCSTemplate PowerShell module all get you data, but the discipline matters more than the tool. I maintain four inventories, and skipping any one has cost me findings. First, the CA objects in AD: `pKIEnrollmentService` objects under the Configuration partition's Enrollment Services container, `pKICertificateTemplate` objects, and the NTAuth store under `CN=NTAuthCertificates,CN=Public Key Services` that decides which CAs can authenticate principals at all. Second, template ACLs -- enrollment and autoenrollment rights, resolved transitively, because the group that matters is usually nested. Third, CA registry flags: `EDITF_ATTRIBUTESUBJECTALTNAME2` (ESC6) turns every template into ESC1 regardless of its own settings, so assess the CA before the templates. Fourth, the HTTP surface: CertSrv and the CES/CSEP endpoints. The NTAuth point is underappreciated: an acquisition left a subsidiary's CA certificate in NTAuthSTORE years after the subsidiary was decommissioned -- unexploded ordnance with a five-year fuse, invisible to every template audit.
 
 ## ESC8 and the relay economy
 
@@ -37,7 +37,7 @@ That cert yields a TGT for the DC, and from a DC certificate the remaining steps
 
 ## The operator decision path: where the noise budget goes
 
-Fork one: roast SPNs or enumerate the PKI first? The tempting option is roasting -- it is famous, it is one command, and it produces a satisfying hash file. It is usually the wrong turn. Roasting fires a 4769 for every SPN you request and is among the best-signaled techniques in the enterprise; the PKI enumeration that might hand you the domain fires zero security events on most networks. Enumerate the CA first; spend roasting noise only if the PKI path closes.
+Fork one: roast SPNs or enumerate the PKI first? The tempting option is roasting -- it is famous, it is one command. It is usually the wrong turn. Roasting fires a 4769 for every SPN you request and is among the best-signaled techniques in the enterprise; the PKI enumeration that might hand you the domain fires zero security events on most networks.
 
 Fork two: you find an ESC1 template. The tempting option is to request a cert for `administrator@corp.local` immediately. Wrong turn, twice over. First, the UPN you claim shows up in the CA's issuance record and, if PKINIT succeeds, as a 4768 for the real Administrator -- you just announced the compromise from the identity everyone watches. Second, you have not confirmed the template's EKU actually supports smartcard logon; a template with `Encrypting File System` as its only application policy mints you a beautiful useless PFX. The right sequence: request a cert for a throwaway identity, run `certipy auth` against it, confirm the KDC accepts PKINIT from that template, and only then decide whether the Tier-0 escalation is worth the one event it costs. The rule I operate by: never let the first proof of a finding and the maximum impact of a finding be the same action.
 
@@ -47,7 +47,7 @@ Here is the frame that organizes every ADCS finding better than the ESC numberin
 
 ## Persistence: the golden certificate and the reset nobody has ever run
 
-A certificate minted from a domain-authenticating template is a persistence primitive that outlives every password rotation in the forest. PKINIT cert logons appear as 4768 with a pre-auth type of 15 (PKINIT) rather than 2, but almost nobody alerts on unusual UPNs in cert-based TGT requests, because nobody has inventoried which UPNs are legitimate for cert logon. The endgame version is the golden certificate: steal the CA's private key from the CA host (DPAPI-protected under the CA service account, recoverable as local admin), then forge certificates for any identity at will. The lifetime math: a forged cert with a ten-year validity window covers roughly 87,600 hours of access, and the only true remediation is revoking the CA certificate and re-issuing the CA key -- the ADCS equivalent of the KRBTGT double reset -- and in twelve years I have not met a client who had ever run that procedure. Certificates issued before the revocation remain usable unless CRL discipline says otherwise, and most CAs publish CRLs on week-long intervals at best, so the window after your "revocation" is measured in days you did not plan for. The honest framing is the one clients hate: the blast radius of one CA host compromise is every identity the CA can mint, retroactively.
+A certificate minted from a domain-authenticating template is a persistence primitive that outlives every password rotation in the forest. PKINIT logons show as 4768 with pre-auth type 15 rather than 2, and almost nobody alerts on unusual UPNs in cert-based TGT requests, because nobody has inventoried which UPNs are legitimate for cert logon. The endgame is the golden certificate: steal the CA's private key from the CA host (DPAPI-protected under the CA service account, recoverable as local admin), then forge certificates for any identity at will. The lifetime math: a ten-year forged cert covers roughly 87,600 hours of access, and the only true remediation is revoking the CA certificate and re-issuing the CA key -- the ADCS equivalent of the KRBTGT double reset -- and in twelve years I have not met a client who had ever run it. CRL discipline rarely saves you; most CAs publish on week-long intervals at best, so the window after your "revocation" is measured in days.
 
 ## A trust map, not a list of ESC numbers
 
@@ -66,7 +66,7 @@ Rank the ADCS techniques by what they cost in noise, artifacts, and detection ex
 
 ## Failure modes: what it looks like when the chain breaks
 
-Every step here has a characteristic failure, and the wrong recovery is more dangerous than the failure. Enumeration returns templates but no CAs: you are probably pointed at a GC whose partial replica omits the Configuration partition -- the wrong recovery is concluding "no ADCS exists," which one client genuinely wrote in a 2019 internal report two weeks before an ESC6 finding. Enrollment returns `CERTSRV_E_TEMPLATE_DENIED`: your enrollment right arrives through a group you have not simulated -- resolve the rights as YOUR token, not as Everyone; the wrong recovery is hammering variations of the same request, and five denied requests in the CA's failed-request log look like a campaign. `certipy auth` fails with `KDC_ERR_CLIENT_NAME_MISMATCH`: the template EKU or the UPN mapping did not survive -- the wrong recovery is assuming PKINIT is blocked forest-wide. Relay fails with `STATUS_ACCESS_DENIED`: signing doing its job; the wrong recovery is brute-forcing coercion primitives across the DC estate. The right recovery at every failure is one controlled variation, then a decision. A request accepted, a cert issued, and PKINIT still refusing usually means an NTAuth store missing the CA -- and finding it is itself reportable.
+Every step here has a characteristic failure, and the wrong recovery is more dangerous than the failure. Enumeration returns templates but no CAs: you are pointed at a GC whose partial replica omits the Configuration partition -- concluding "no ADCS exists" is the wrong recovery, and one client wrote exactly that in a 2019 internal report two weeks before an ESC6 finding. Enrollment returns `CERTSRV_E_TEMPLATE_DENIED`: your enrollment right arrives through a group you have not simulated -- resolve the rights as YOUR token; hammering variants is the wrong recovery, because five denials in the failed-request log look like a campaign. `certipy auth` fails with `KDC_ERR_CLIENT_NAME_MISMATCH`: the template EKU or UPN mapping did not survive -- do not assume PKINIT is blocked forest-wide. Relay fails with `STATUS_ACCESS_DENIED`: signing doing its job; do not brute-force coercion primitives. The right recovery at every failure is one controlled variation, then a decision. A request accepted, a cert issued, and PKINIT still refusing usually means an NTAuth store missing the CA -- itself reportable.
 
 ## What remains observable when the cert path works
 
@@ -106,6 +106,7 @@ Script kiddie: runs Certipy against every template, claims `administrator@corp.l
 Organized intrusion set: enumerates offline, requests a cert for a dormant-but-real service account, converts off-hours, never touches PKINIT from a host without prior authentication. The 4768 fires from an IP and time window matching the account's normal pattern -- telemetry exists and is priced to be ignorable.
 
 Advanced actor: skips enrollment. They steal the CA key, harvest legitimate certificate stock, or forge a golden certificate outliving the engagement. No 4768 with type 15 at all if PKINIT is avoided for SChannel or S4U paths. 
+
 ## Detection engineering artifact: Sigma for the silent hops
 
 
@@ -134,6 +135,29 @@ False-positive budget: healthy autoenrollment produces tens of thousands of 4887
 ## What I would hunt next
 
 NTAuth store archaeology: every forest I audit holds a CA certificate from a decommissioned subsidiary or acquisition, and it can still mint forest-trusting assertions if the key ever leaked. Variant-hunt the SID binding extension: which CAs silently omit it, making the CVE-2021-42321 fix a patchwork? Then the enrollment-agent economy: ESC3 chains whose transitive closure of who-can-mint-for-whom has never been computed. The mint monopoly has more windows than the taxonomy names; hunt the unnamed ones.
+
+## Proof of concept
+
+`v5-poc/adcs-security-assessment-poc.ps1` builds the exact ESC1 certreq payload -- an .inf requesting a foreign UPN SAN -- and optionally submits it to the lab CA.
+
+```
+[Extensions]
+2.5.29.17 = "{text}"
+_continue_ = "upn=$San&"
+
+[RequestAttributes]
+CertificateTemplate = $Template
+"@
+
+certreq -new "$reqPath.inf" $reqPath
+certreq -submit -config "$Ca" $reqPath $cerPath
+```
+
+On the lab CA the reply is `0x0 -- Issued` and `certutil -dump` shows the requester CN next to the foreign UPN; against the stock User template certreq refuses.
+
+## The lab
+
+`v5-lab/adcs-security-assessment-lab.yml`: a 25-minute VM recipe for a lab DC plus AD CS with a duplicated supply-in-request template.
 
 ---
 
